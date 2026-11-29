@@ -247,7 +247,34 @@ let test_untag =
     (fun l -> to_list (Trie.untag (of_list l)) = ListAsTrie.untag l)
 let test_set_of_tags =
   Q.Test.make ~count ~name:"set_of_tags" gen_list ~print:print_list
-    (fun l -> List.of_seq (Trie.set_of_tags Int.compare (of_list l)) = List.of_seq (ListAsTrie.set_of_tags Int.compare l))
+    (fun l -> bag_eq (List.of_seq (Trie.set_of_tags Int.compare (of_list l)))
+         (List.of_seq (ListAsTrie.set_of_tags Int.compare l)))
+
+let test_last_inheriting_child =
+  Q.Test.make ~count:1 ~name:"last inheriting child" Q.Gen.unit
+    (fun () ->
+       let replace _ _ newer = newer in
+       let put name tag t = Trie.union_singleton replace t ([name], ((), tag)) in
+       let check t expected =
+         List.of_seq (Trie.to_seq t) = List.map (fun (name, tag) -> [name], ((), tag)) expected &&
+         bag_eq (List.of_seq (Trie.set_of_tags Int.compare t)) (List.sort_uniq Int.compare (List.map snd expected))
+       in
+       let a = put "a" 0 Trie.empty in
+       let ab = Trie.union replace a (put "b" 0 a) in
+       let filtered = Trie.filter (fun _ (_, tag) -> tag = 0) (put "drop" 1 ab) in
+       List.for_all (fun base ->
+           let inherited = Trie.retag 1 base in
+           let added = put "c" 2 inherited in
+           let mixed = put "a" 3 added in
+           let replaced = put "b" 4 mixed in
+           let detached, remaining = Trie.detach_subtree ["b"] mixed in
+           check inherited ["a", 1; "b", 1] &&
+           check added ["a", 1; "b", 1; "c", 2] &&
+           check mixed ["a", 3; "b", 1; "c", 2] &&
+           check replaced ["a", 3; "b", 4; "c", 2] &&
+           check remaining ["a", 3; "c", 2] &&
+           Trie.find_root detached = Some ((), 1))
+         [ab; filtered])
 
 let () =
   exit @@
@@ -285,4 +312,5 @@ let () =
     ; test_retag_subtree
     ; test_untag
     ; test_set_of_tags
+    ; test_last_inheriting_child
     ]
