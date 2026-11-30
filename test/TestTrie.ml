@@ -14,11 +14,11 @@ let print_bwd_path = Q.Print.contramap Bwd.to_list print_path
 let print_tagged = Q.Print.(pair int int)
 let print_list = Q.Print.(contramap list_to_rawlist (list @@ pair print_path print_tagged))
 
-let gen_path = Q.Gen.(small_list @@ small_string ~gen:printable)
+let gen_path = Q.Gen.(list_small @@ string_small_of char_printable)
 let gen_bwd_path = Q.Gen.map Bwd.of_list gen_path
-let gen_tagged = Q.Gen.(pair int small_nat)
+let gen_tagged = Q.Gen.(pair int nat_small)
 let gen_list = Q.Gen.map (fun l -> rawlist_to_list @@ List.sort_uniq cmp l)
-    Q.Gen.(small_list @@ pair gen_path gen_tagged)
+    Q.Gen.(list_small @@ pair gen_path gen_tagged)
 
 let obs_path = Q.Observable.(list string)
 let obs_bwd_path = Q.Observable.contramap Bwd.to_list obs_path
@@ -45,7 +45,7 @@ let test_root =
   Q.Test.make ~count ~name:"root" gen_tagged ~print:print_tagged
     (fun x -> to_list (Trie.root x) = ListAsTrie.root x)
 let test_root_opt =
-  Q.Test.make ~count ~name:"root_opt" Q.Gen.(opt gen_tagged) ~print:Q.Print.(option print_tagged)
+  Q.Test.make ~count ~name:"root_opt" Q.Gen.(option gen_tagged) ~print:Q.Print.(option print_tagged)
     (fun x -> to_list (Trie.root_opt x) = ListAsTrie.root_opt x)
 let test_prefix =
   Q.Test.make ~count ~name:"prefix" Q.Gen.(pair gen_path gen_list) ~print:Q.Print.(pair print_path print_list)
@@ -68,7 +68,7 @@ let test_find_root =
     (fun l -> Trie.find_root (of_list l) = ListAsTrie.find_root l)
 
 let test_iter =
-  Q.Test.make ~count ~name:"iter" Q.Gen.(pair (opt gen_bwd_path) gen_list)
+  Q.Test.make ~count ~name:"iter" Q.Gen.(pair (option gen_bwd_path) gen_list)
     ~print:Q.Print.(pair (option print_bwd_path) print_list)
     (fun (prefix, l) ->
        let calls1 = bag_create () in
@@ -78,7 +78,7 @@ let test_iter =
        bag_eq !calls1 !calls2)
 let test_map =
   Q.Test.make ~count ~name:"map"
-    Q.Gen.(triple (opt gen_bwd_path) (Q.fun2 obs_bwd_path obs_tagged gen_tagged) gen_list)
+    Q.Gen.(triple (option gen_bwd_path) (Q.fun2 obs_bwd_path obs_tagged gen_tagged) gen_list)
     ~print:Q.Print.(triple (option print_bwd_path) Q.Fn.print print_list)
     (fun (prefix, Fun (_, f), l) ->
        to_list (Trie.map ?prefix f (of_list l))
@@ -86,7 +86,7 @@ let test_map =
        ListAsTrie.map ?prefix f l)
 let test_filter =
   Q.Test.make ~count ~name:"filter"
-    Q.Gen.(triple (opt gen_bwd_path) (Q.fun2 obs_bwd_path obs_tagged bool) gen_list)
+    Q.Gen.(triple (option gen_bwd_path) (Q.fun2 obs_bwd_path obs_tagged bool) gen_list)
     ~print:Q.Print.(triple (option print_bwd_path) Q.Fn.print print_list)
     (fun (prefix, Fun (_, f), l) ->
        to_list (Trie.filter ?prefix f (of_list l))
@@ -94,7 +94,7 @@ let test_filter =
        ListAsTrie.filter ?prefix f l)
 let test_filter_map =
   Q.Test.make ~count ~name:"filter_map"
-    Q.Gen.(triple (opt gen_bwd_path) (Q.fun2 obs_bwd_path Q.Observable.(pair int int) (opt gen_tagged)) gen_list)
+    Q.Gen.(triple (option gen_bwd_path) (Q.fun2 obs_bwd_path Q.Observable.(pair int int) (option gen_tagged)) gen_list)
     ~print:Q.Print.(triple (option print_bwd_path) Q.Fn.print print_list)
     (fun (prefix, Fun (_, f), l) ->
        to_list
@@ -115,7 +115,7 @@ let test_update_subtree =
        ListAsTrie.update_subtree p f l)
 let test_update_singleton =
   Q.Test.make ~count ~name:"update_singleton"
-    Q.Gen.(triple gen_path (Q.fun1 Q.Observable.(option (pair int int)) (opt gen_tagged)) gen_list)
+    Q.Gen.(triple gen_path (Q.fun1 Q.Observable.(option (pair int int)) (option gen_tagged)) gen_list)
     ~print:Q.Print.(triple print_path Q.Fn.print print_list)
     (fun (p, Fun (_, f), l) ->
        to_list
@@ -124,7 +124,7 @@ let test_update_singleton =
        ListAsTrie.update_singleton p f l)
 let test_update_root =
   Q.Test.make ~count ~name:"update_root"
-    Q.Gen.(pair (Q.fun1 Q.Observable.(option (pair int int)) (opt gen_tagged)) gen_list)
+    Q.Gen.(pair (Q.fun1 Q.Observable.(option (pair int int)) (option gen_tagged)) gen_list)
     ~print:Q.Print.(pair Q.Fn.print print_list)
     (fun (Fun (_, f), l) ->
        to_list
@@ -136,7 +136,7 @@ let gen_merge = Q.fun3 obs_bwd_path obs_tagged obs_tagged gen_tagged
 
 let test_union =
   Q.Test.make ~count ~name:"union"
-    Q.Gen.(quad (opt gen_bwd_path) gen_merge gen_list gen_list)
+    Q.Gen.(quad (option gen_bwd_path) gen_merge gen_list gen_list)
     ~print:Q.Print.(quad (option print_bwd_path) Q.Fn.print print_list print_list)
     (fun (prefix, Fun (_, f), l1, l2) ->
        to_list
@@ -145,7 +145,7 @@ let test_union =
        ListAsTrie.union ?prefix f l1 l2)
 let test_union_subtree =
   Q.Test.make ~count ~name:"union_subtree"
-    Q.Gen.(quad (opt gen_bwd_path) gen_merge gen_list (pair gen_path gen_list))
+    Q.Gen.(quad (option gen_bwd_path) gen_merge gen_list (pair gen_path gen_list))
     ~print:Q.Print.(quad (option print_bwd_path) Q.Fn.print print_list (pair print_path print_list))
     (fun (prefix, Fun (_, f), l1, (pre, l2)) ->
        to_list
@@ -154,7 +154,7 @@ let test_union_subtree =
        ListAsTrie.union_subtree ?prefix f l1 (pre, l2))
 let test_union_singleton =
   Q.Test.make ~count ~name:"union_singleton"
-    Q.Gen.(quad (opt gen_bwd_path) gen_merge gen_list (pair gen_path gen_tagged))
+    Q.Gen.(quad (option gen_bwd_path) gen_merge gen_list (pair gen_path gen_tagged))
     ~print:Q.Print.(quad (option print_bwd_path) Q.Fn.print print_list (pair print_path print_tagged))
     (fun (prefix, Fun (_, f), l1, b) ->
        to_list
@@ -163,7 +163,7 @@ let test_union_singleton =
        ListAsTrie.union_singleton ?prefix f l1 b)
 let test_union_root =
   Q.Test.make ~count ~name:"union_root"
-    Q.Gen.(quad (opt gen_bwd_path) gen_merge gen_list gen_tagged)
+    Q.Gen.(quad (option gen_bwd_path) gen_merge gen_list gen_tagged)
     ~print:Q.Print.(quad (option print_bwd_path) Q.Fn.print print_list print_tagged)
     (fun (prefix, Fun (_, f), l1, x) ->
        to_list
@@ -196,14 +196,14 @@ let test_detach_root =
        ListAsTrie.detach_root l)
 
 let test_to_seq =
-  Q.Test.make ~count ~name:"to_seq" Q.Gen.(pair (opt gen_bwd_path) gen_list)
+  Q.Test.make ~count ~name:"to_seq" Q.Gen.(pair (option gen_bwd_path) gen_list)
     ~print:Q.Print.(pair (option print_bwd_path) print_list)
     (fun (prefix, l) ->
        List.of_seq (Trie.to_seq ?prefix (of_list l))
        =
        List.of_seq (ListAsTrie.to_seq ?prefix l))
 let test_to_seq_with_bwd_paths =
-  Q.Test.make ~count ~name:"to_seq_with_bwd_paths" Q.Gen.(pair (opt gen_bwd_path) gen_list)
+  Q.Test.make ~count ~name:"to_seq_with_bwd_paths" Q.Gen.(pair (option gen_bwd_path) gen_list)
     ~print:Q.Print.(pair (option print_bwd_path) print_list)
     (fun (prefix, l) ->
        List.of_seq (Trie.to_seq_with_bwd_paths ?prefix (of_list l))
@@ -217,7 +217,7 @@ let test_to_seq_values =
        List.of_seq (ListAsTrie.to_seq_values l))
 let test_of_seq =
   Q.Test.make ~count ~name:"of_seq"
-    Q.Gen.(small_list @@ pair gen_path gen_tagged)
+    Q.Gen.(list_small @@ pair gen_path gen_tagged)
     ~print:Q.Print.(list @@ pair print_path print_tagged)
     (fun l ->
        to_list (Trie.of_seq (List.to_seq l))
@@ -225,7 +225,7 @@ let test_of_seq =
        ListAsTrie.of_seq (List.to_seq l))
 let test_of_seq_with_merger =
   Q.Test.make ~count ~name:"of_seq_with_merger"
-    Q.Gen.(triple (opt gen_bwd_path) gen_merge (small_list @@ pair gen_path gen_tagged))
+    Q.Gen.(triple (option gen_bwd_path) gen_merge (list_small @@ pair gen_path gen_tagged))
     ~print:Q.Print.(triple (option print_bwd_path) Q.Fn.print (list @@ pair print_path print_tagged))
     (fun (prefix, Fun (_, f), l) ->
        to_list (Trie.of_seq_with_merger ?prefix f (List.to_seq l))
