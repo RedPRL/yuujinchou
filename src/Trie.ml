@@ -10,12 +10,14 @@ module SegMap = Map.Make (String)
 type 'a data_node = {
   root : 'a option;
   children : 'a data_node SegMap.t;
+  child_count : int;
 }
 
 type 'a tag_node = {
   tag_root : 'a option;
   tag_default_child : 'a option;
-  tag_children : 'a tag_node SegMap.t
+  tag_children : 'a tag_node SegMap.t;
+  tag_child_count : int;
 }
 
 type ('data, 'tag) node = 'data data_node * 'tag tag_node
@@ -24,6 +26,8 @@ type ('data, 'tag) node = 'data data_node * 'tag tag_node
   1. t.tag_children must be a subset of d.children
   2. t.tag_root must be used by d.root
   3. t.tag_default_child must be used by some d.children
+  4. child_count and tag_child_count are the sizes of their respective maps.
+     Comparing them tells us in constant time whether any child uses the default.
 
   Non-invariants:
   1. The tag trie need not be minimum.
@@ -40,18 +44,12 @@ let[@inline] non_empty (n : _ node) : _ t = Some n
 
 (** {1 Making (non-empty) trees} *)
 
-(* invariants: the input tag_children must already be a subset of d.children (invariant 1) *)
-let mk_tag_node d (tag_root, (tag_default_child, tag_children)) : _ tag_node =
-  let tag_root = match d.root with None -> None | _ -> tag_root in
-  let tag_default_child =
-    if Int.equal (SegMap.cardinal d.children) (SegMap.cardinal tag_children)
-    then None
-    else tag_default_child
-  in
-  { tag_root; tag_default_child; tag_children }
-let mk_tag_node' d t : _ tag_node = mk_tag_node d (t, (t, SegMap.empty))
-let mk_node d tag_params : _ node = d, mk_tag_node d tag_params
-let mk_node' d tag : _ node = d, mk_tag_node' d tag
+let uniform_tag_node d tag : _ tag_node =
+  { tag_root = (if Option.is_some d.root then tag else None);
+    tag_default_child = (if d.child_count = 0 then None else tag);
+    tag_children = SegMap.empty;
+    tag_child_count = 0 }
+let uniform_node d tag : _ node = d, uniform_tag_node d tag
 
 (* invariants: the input is already valid *)
 let drop_tag_default_child (d, t) =
@@ -61,21 +59,20 @@ let drop_tag_default_child (d, t) =
         (fun _ child tag_child ->
            match child, tag_child with
            | None, _ -> assert false
-           | Some d, None -> Some (mk_tag_node' d t.tag_default_child)
+           | Some d, None -> Some (uniform_tag_node d t.tag_default_child)
            | Some _, Some t -> Some t)
         d.children t.tag_children
     in
-    d, { t with tag_default_child = None; tag_children }
+    d, { t with tag_default_child = None; tag_children; tag_child_count = d.child_count }
 
-(* invariants: input tag tree must be a subset (if default tags were ignored) *)
-let mk_tree (root, children) tag_params : _ t =
-  if Option.is_none root && SegMap.is_empty children
-  then empty
-  else non_empty @@ mk_node {root; children} tag_params
+(* The caller must establish the node invariants above, including accurate
+   child counts and a default tag exactly when a child inherits it. *)
+let mk_tree d t : _ t =
+  if Option.is_none d.root && d.child_count = 0 then empty else non_empty (d, t)
 
 let[@inline] root_node (data, tag) =
-  {root = Some data; children = SegMap.empty},
-  {tag_root = Some tag; tag_default_child = None; tag_children = SegMap.empty}
+  {root = Some data; children = SegMap.empty; child_count = 0},
+  {tag_root = Some tag; tag_default_child = None; tag_children = SegMap.empty; tag_child_count = 0}
 
 let[@inline] root_opt v = Option.map root_node v
 
@@ -83,8 +80,8 @@ let[@inline] root v = non_empty @@ root_node v
 
 let[@inline] prefix_node path n : _ node =
   let f seg (d, t) =
-    {root = None; children = SegMap.singleton seg d},
-    {tag_root = None; tag_default_child = None; tag_children = SegMap.singleton seg t}
+    {root = None; children = SegMap.singleton seg d; child_count = 1},
+    {tag_root = None; tag_default_child = None; tag_children = SegMap.singleton seg t; tag_child_count = 1}
   in
   List.fold_right f path n
 
@@ -99,7 +96,7 @@ let get_children_node (d, t) =
     (fun _ d' t' ->
        match d', t' with
        | None, _ -> assert false
-       | Some d, None -> Some (d, mk_tag_node' d t.tag_default_child)
+       | Some d, None -> Some (d, uniform_tag_node d t.tag_default_child)
        | Some d, Some t -> Some (d, t))
     d.children t.tag_children
 let get_children_node2 (d, t1, t2) =
@@ -107,7 +104,7 @@ let get_children_node2 (d, t1, t2) =
     (fun _ d_t1 t2' ->
        match d_t1, t2' with
        | None, _ -> assert false
-       | Some (d, t1), None -> Some (d, t1, mk_tag_node' d t2.tag_default_child)
+       | Some (d, t1), None -> Some (d, t1, uniform_tag_node d t2.tag_default_child)
        | Some (d, t1), Some t2 -> Some (d, t1, t2))
     (get_children_node (d, t1)) t2.tag_children
 let split_children combined = SegMap.map fst combined, SegMap.map snd combined
@@ -136,13 +133,14 @@ let equal eq_data eq_tag = Option.equal (equal_node eq_data eq_tag)
 
 (** {1 Getting data} *)
 
+let child_node d default = function
+  | Some t -> (d, t)
+  | None -> uniform_node d default
+
 let find_child_node seg (d, t) : _ node option =
-  match SegMap.find_opt seg d.children with
-  | None -> None
-  | Some d ->
-    match SegMap.find_opt seg t.tag_children with
-    | Some t -> Some (d, t)
-    | None -> Some (mk_node' d t.tag_default_child)
+  Option.map (fun child ->
+      child_node child t.tag_default_child (SegMap.find_opt seg t.tag_children))
+    (SegMap.find_opt seg d.children)
 
 let rec find_node_cont path n k =
   match path with
@@ -166,20 +164,33 @@ let find_root v = Option.bind v find_root_node
 
 (** {1 Updating} *)
 
+let updated_count count old_child new_child =
+  match old_child, new_child with
+  | None, Some _ -> count + 1
+  | Some _, None -> count - 1
+  | _ -> count
+
 let rec update_node_cont path (d, t) (k : (_, 'tag) t -> (_, 'tag) t) =
   match path with
   | [] -> k @@ non_empty (d, t)
   | seg::path ->
+    let old_child = SegMap.find_opt seg d.children in
+    let old_tag_child =
+      match old_child with None -> None | Some _ -> SegMap.find_opt seg t.tag_children
+    in
     let child, tag_child =
       split_option @@
-      match find_child_node seg (d, t) with
+      match old_child with
       | None -> prefix path @@ k empty
-      | Some n -> update_node_cont path n k
+      | Some d -> update_node_cont path (child_node d t.tag_default_child old_tag_child) k
     in
     let children = SegMap.update seg (fun _ -> child) d.children
     and tag_children = SegMap.update seg (fun _ -> tag_child) t.tag_children
     in
-    mk_tree (d.root, children) (t.tag_root, (t.tag_default_child, tag_children))
+    let child_count = updated_count d.child_count old_child child
+    and tag_child_count = updated_count t.tag_child_count old_tag_child tag_child in
+    let tag_default_child = if child_count = tag_child_count then None else t.tag_default_child in
+    mk_tree {d with children; child_count} {t with tag_children; tag_child_count; tag_default_child}
 
 let update_cont path v k =
   match v with
@@ -193,7 +204,7 @@ let update_root f =
   | None -> root_opt @@ f None
   | Some (d, t) ->
     let root, tag_root = split_option @@ f (find_root_node (d, t)) in
-    mk_tree (root, d.children) (tag_root, (t.tag_default_child, t.tag_children))
+    mk_tree {d with root} {t with tag_root}
 
 let update_singleton path f v = update_cont path v (update_root f)
 
@@ -219,9 +230,11 @@ let rec union_node ~prefix m n1 n2 =
       nt1.tag_children nt2.tag_children
   in
   let tag_overlapping_children = ref SegMap.empty in
+  let child_count = ref (nd1.child_count + nd2.child_count) in
   let children =
     SegMap.union
       (fun seg d1 d2 ->
+         decr child_count;
          let t1 = SegMap.find seg nt1.tag_children
          and t2 = SegMap.find seg nt2.tag_children
          in
@@ -231,7 +244,8 @@ let rec union_node ~prefix m n1 n2 =
       nd1.children nd2.children
   in
   let tag_children = SegMap.union (fun _ _ _ -> assert false) tag_exclusive_children !tag_overlapping_children in
-  {root; children}, {tag_root; tag_default_child = None; tag_children}
+  {root; children; child_count = !child_count},
+  {tag_root; tag_default_child = None; tag_children; tag_child_count = !child_count}
 
 let union_ ~prefix m = union_option (union_node ~prefix m)
 
@@ -269,7 +283,7 @@ let detach_root =
   | None -> None, empty
   | Some (d, t) ->
     find_root_node (d, t),
-    mk_tree (None, d.children) (None, (t.tag_default_child, t.tag_children))
+    mk_tree {d with root = None} {t with tag_root = None}
 
 let detach_singleton path t = apply_and_update_cont path t detach_root
 
@@ -282,11 +296,15 @@ let iter ?(prefix=Emp) f v = Option.iter (iter_node ~prefix f) v
 
 let rec filter_map_node ~prefix f n : _ t =
   let root, tag_root = split_option @@ Option.bind (find_root_node n) (f prefix) in
-  let children, tag_children =
-    split_children @@
-    SegMap.filter_map (fun seg -> filter_map_node ~prefix:(prefix <: seg) f) (get_children_node n)
+  let child_count = ref 0 in
+  let filter_child seg n =
+    let child = filter_map_node ~prefix:(prefix <: seg) f n in
+    if Option.is_some child then incr child_count;
+    child
   in
-  mk_tree (root, children) (tag_root, (None, tag_children))
+  let children, tag_children = split_children @@ SegMap.filter_map filter_child (get_children_node n) in
+  mk_tree {root; children; child_count = !child_count}
+    {tag_root; tag_default_child = None; tag_children; tag_child_count = !child_count}
 let filter_map ?(prefix=Emp) f v = Option.bind v @@ filter_map_node ~prefix f
 
 let map ?prefix f = filter_map ?prefix @@ fun prefix (d, t) -> Some (f prefix (d, t))
@@ -318,6 +336,7 @@ let rec map_tag_node f n =
   { tag_root = Option.map f n.tag_root
   ; tag_default_child = Option.map f n.tag_default_child
   ; tag_children = SegMap.map (map_tag_node f) n.tag_children
+  ; tag_child_count = n.tag_child_count
   }
 
 let[@inline] map_tag f : _ t -> _ t =
@@ -328,7 +347,7 @@ let[@inline] map_tag f : _ t -> _ t =
 let[@inline] retag t : _ t -> _ t =
   function
   | None -> None
-  | Some (d, _) -> non_empty @@ mk_node' d (Some t)
+  | Some (d, _) -> non_empty @@ uniform_node d (Some t)
 
 let[@inline] untag t = retag () t
 
